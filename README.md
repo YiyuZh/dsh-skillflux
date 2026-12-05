@@ -26,37 +26,24 @@ automatic catalog contains no more than `maxActiveSkills` selected Skills
 (three by default), while the official DSH Skill Registry remains the source
 of truth. Explicit `/skill-name` invocations remain available separately.
 
-## Quick start
+## Quick Start
 
-You need Node.js `22.20.0` or later and a DeepSeek Harness profile on the
-`0.1.1-rc.2` package line.
+This branch targets DeepSeek Harness `0.2.2-rc.5` and `0.2.3-alpha.4` (validated desktop on the former and headless/Core on the latter). On profiles with
+a stock skill tool inside an Agent preset, it shadows a global replacement. Keep
+the official registry and filesystem providers; create an overlay just for the
+stock tool in the applicable presets. When there is only a top-level stock tool
+(as in `0.2.3-alpha.4` headless), the bundle patch is enough and no extra
+overlay is required:
 
-1. Install SkillFlux into the profile you use:
+```sh
+dsh --profile web --dump-config | node scripts/dsh-0.2-preset-overlay.mjs > preset-skillflux.overlay.yml
+dsh --profile web --patch preset-skillflux.overlay.yml
+````
 
-   ```bash
-   dsh plugin --profile web add github:YiyuZh/dsh-skillflux
-   ```
-
-   Replace `web` with another profile name, such as `headless`, when needed.
-
-2. Restart that Harness profile.
-
-3. Verify the runtime from a DSH conversation:
-
-   ```text
-   /skillflux status
-   ```
-
-For a reproducible deployment, pin a commit:
-
-```bash
-dsh plugin --profile web add github:YiyuZh/dsh-skillflux#<commit-sha>
-```
-
-The repository includes built `lib/` artifacts, so GitHub installation doesn't
-run a `prepare` script. The bundle patch disables the official `tool-skill`
-consumer and mounts SkillFlux under the unique `skillflux` loader ID. It keeps
-the official `skill` Registry and `skill-filesystem` provider active.
+Run the commands from a checkout with its dependencies installed. Install the
+fork through the profile plugin manager, pinning the reviewed commit. Keep the
+overlay local: it copies the verified preset definitions. Regenerate it after a
+Harness update instead of holding older preset definitions in place.
 
 ## How it works
 
@@ -531,11 +518,27 @@ const transport = new McpStdioTransport({ command: 'node', args: ['server.mjs'] 
 ctx.skillFlux.registerMcpSource('docs-server', new McpSkillsClient(transport))
 ```
 
-SSE and Streamable HTTP transports remain consumer-provided: implement the
-small `McpTransport` interface (`request(method, params)`) and pass it to
-`McpSkillsClient`. `pnpm test:mcp-live` exercises the bundled stdio transport
-against a checked-in conformance server, including a tampered-digest
-fail-closed run.
+For Streamable HTTP (protocol 2025-11-25), explicitly add a source to the
+SkillFlux plugin config:
+
+```yaml
+mcpHttpSources:
+  - label: home-gateway
+    url: https://gateway.example.net/mcp
+    bearerTokenEnv: SKILLFLUX_GATEWAY_TOKEN
+```
+
+Set the named environment variable in the Harness process environment; never
+put the credential in the profile or URL. For trusted private transports,
+unencrypted non-loopback HTTP requires `allowInsecureHttp: true` (HTTPS is
+preferred). These sources are independent of the Harness MCP tool list and
+are not trusted for skill loading unless allowed by governance. The URL must
+advertise the Skills extension. The bundled adapter only permits skill discovery
+and resource reads, handles both JSON responses and per-request SSE streams,
+and reconnects once after a session-expired HTTP 404. Standalone SSE transport
+is not included. `pnpm test:mcp-live` covers stdio plus a tampered-digest case;
+`pnpm test tests/mcp-http-transport.spec.ts` covers Streamable HTTP negotiation,
+SSE and session renewal.
 
 Listings flow through the same trust and approval boundaries as remote
 candidates. Every entry is validated against the extension contract, a skill

@@ -1,13 +1,15 @@
+import SessionProjections from '@deepseek-ai/dsh-session-projection'
+import { mockInbox, mockModel, modelSelection, executeTestTool } from './dsh-runtime-testkit.mjs'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import AgentRegistry, { agentEvents, Inbox } from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { agentEvents } from '@deepseek-ai/dsh-agent'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
-import { CallId, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { ToolCallId, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
@@ -28,7 +30,7 @@ try {
   }
   const context = new Context()
   for (const [plugin, config] of [
-    [SystemPrompt], [ToolRuntime], [AgentRegistry], [SkillRegistry], [CommandRuntime],
+    [SystemPrompt], [ToolRuntime], [SessionProjections], [AgentRegistry], [SkillRegistry], [CommandRuntime],
     [SkillFluxService, {
       approvalPolicy: 'automatic', usageTracking: false, cacheAutoPrune: false,
       remoteDiscovery: 'automatic', remoteSearchLimit: 5, remoteAutoMountLimit: 3,
@@ -40,10 +42,10 @@ try {
     disposers.push(fiber.dispose)
   }
   const id = SessionId('skillflux-runtime-smoke')
-  const session = Session.create(id, [], { version: 0, id, createdAt: Date.now(), cwd: root })
+  const session = Session.create(id, [], { version: 4, isSeeded: false, id, createdAt: Date.now(), cwd: root })
   const agent = {
     id, options: {}, session, status: 'running', ctx: context,
-    inbox: new Inbox(session, { inserted() {}, discarded() {}, claimed() {} }),
+    inbox: mockInbox, model: mockModel,
     send() {}, followup() {}, steer() {}, cancel() {},
     inject() { throw new Error('pre-step must not inject') },
     runMaintenance: operation => operation(new AbortController().signal),
@@ -72,7 +74,7 @@ try {
   const signal = AbortSignal.timeout(180_000)
   const startedAt = Date.now()
   const decision = await agentEvents(context, agent).waterfall(
-    'agent/pre-step', { messages, turn: 1, step: 1, signal },
+    'agent/pre-step', { messages, turn: 1, step: 1, modelSelection, signal },
     () => Promise.resolve({ kind: 'enter', messages }),
   )
   assert.equal(decision.kind, 'enter')
@@ -85,8 +87,8 @@ try {
   assert(names.length >= 1, 'lazy discovery published no usable candidates')
   const name = names[0]
   // The body downloads and loads lazily through the skill tool.
-  const result = await context.tools.execute({
-    callId: CallId('runtime-smoke-read-skill'), name: 'skill', arguments: { name }, agent, signal,
+  const result = await executeTestTool(context, {
+    callId: ToolCallId('runtime-smoke-read-skill'), name: 'skill', arguments: { name }, agent, signal,
   })
   assert(result.isError === false, `skill tool failed: ${result.error?.message}`)
   assert(JSON.stringify(result).includes(name), 'skill tool did not deliver lazy instructions')
@@ -98,7 +100,7 @@ try {
     assert.equal(traces.at(-1)?.outcome, 'loaded')
   }
   context.emit(scopeTarget(session, undefined), 'session/event', session, {
-    type: 'turn/end', seq: 1, time: Date.now(), data: { turn: 1, reason: { kind: 'completed' } },
+    type: 'turn/end', seq: SessionSeq(1), time: Date.now(), data: { turn: 1, reason: { kind: 'completed' } },
   })
   assert.equal(context.skillFlux.mounted(agent).length, 0)
   assert.equal((await context.skills.snapshot({ scope: agent })).skills.length, 0)
