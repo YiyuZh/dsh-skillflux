@@ -128,7 +128,14 @@ export class McpHttpTransport implements McpTransport {
   private activeConnection?: Connection
   private nextId = 1
 
-  constructor(private readonly options: McpHttpSourceOptions) {
+  constructor(
+    private readonly options: McpHttpSourceOptions,
+    /** For programmatic sources only; supplied by trusted local code. It receives no server data. */
+    private readonly resolveBearer?: () => string | undefined,
+  ) {
+    if (options.bearerTokenEnv !== undefined && resolveBearer !== undefined) {
+      throw new Error('Configure only one MCP Skills bearer source')
+    }
     this.endpoint = validateMcpHttpSource(options)
     this.timeout = options.requestTimeoutMs ?? 10_000
   }
@@ -139,11 +146,20 @@ export class McpHttpTransport implements McpTransport {
       signal?.throwIfAborted()
       const pending = this.connection()
       const connection = await waitFor(pending, signal)
+      if (this.bearer() !== connection.bearer) {
+        if (this.pendingConnection === pending) {
+          delete this.pendingConnection
+          delete this.activeConnection
+        }
+        continue
+      }
       try {
         return (await this.post(method, params, connection, signal)).result
       } catch (error) {
-        if (!(error instanceof HttpStatus) || error.status !== 404 || connection.sessionId === null
-          || attempt !== 0 || signal?.aborted) throw error
+        if (!(error instanceof HttpStatus) || attempt !== 0 || signal?.aborted) throw error
+        const sessionExpired = error.status === 404 && connection.sessionId !== null
+        const credentialsRotated = error.status === 401 && this.bearer() !== connection.bearer
+        if (!sessionExpired && !credentialsRotated) throw error
         if (this.pendingConnection === pending) {
           delete this.pendingConnection
           delete this.activeConnection
@@ -189,13 +205,24 @@ export class McpHttpTransport implements McpTransport {
     return pending
   }
 
-  private async initialize(): Promise<Connection> {
-    const bearer = this.options.bearerTokenEnv === undefined ? undefined : process.env[this.options.bearerTokenEnv]
-    if (this.options.bearerTokenEnv !== undefined && !bearer?.trim()) {
-      throw new McpError(-32000, 'Configured MCP Skills bearer environment variable is not set')
-    } else if (bearer !== undefined && !/^[A-Za-z0-9._~+/-]+=*$/u.test(bearer)) {
-      throw new McpError(-32000, 'Configured MCP Skills bearer environment variable is malformed')
+  private bearer(): string | undefined {
+    let bearer: string | undefined
+    try {
+      bearer = this.resolveBearer !== undefined ? this.resolveBearer()
+        : this.options.bearerTokenEnv === undefined ? undefined : process.env[this.options.bearerTokenEnv]
+    } catch {
+      throw new McpError(-32000, 'Configured MCP Skills bearer source could not be resolved')
     }
+    if ((this.resolveBearer !== undefined || this.options.bearerTokenEnv !== undefined) && !bearer?.trim()) {
+      throw new McpError(-32000, 'Configured MCP Skills bearer source is not set')
+    } else if (bearer !== undefined && !/^[A-Za-z0-9._~+/-]+=*$/u.test(bearer)) {
+      throw new McpError(-32000, 'Configured MCP Skills bearer source is malformed')
+    }
+    return bearer
+  }
+
+  private async initialize(): Promise<Connection> {
+    const bearer = this.bearer()
     const initial = await this.post('initialize', {
       protocolVersion: PROTOCOL,
       capabilities: { extensions: { [MCP_SKILLS_EXTENSION]: {} } },

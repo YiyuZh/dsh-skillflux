@@ -91,17 +91,22 @@ interface McpHttpSourceOptions {
 /** Read-only Streamable HTTP MCP transport; only explicitly configured Skills sources use it. */
 declare class McpHttpTransport implements McpTransport {
   private readonly options;
+  /** For programmatic sources only; supplied by trusted local code. It receives no server data. */
+  private readonly resolveBearer?;
   private readonly endpoint;
   private readonly timeout;
   private readonly lifetime;
   private pendingConnection?;
   private activeConnection?;
   private nextId;
-  constructor(options: McpHttpSourceOptions);
+  constructor(options: McpHttpSourceOptions,
+  /** For programmatic sources only; supplied by trusted local code. It receives no server data. */
+  resolveBearer?: (() => string | undefined) | undefined);
   request(method: string, params?: unknown, signal?: AbortSignal): Promise<unknown>;
   close(): Promise<void>;
   private terminate;
   private connection;
+  private bearer;
   private initialize;
   private post;
 }

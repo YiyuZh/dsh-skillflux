@@ -99,6 +99,36 @@ describe('MCP Streamable HTTP Skills transport', () => {
     }
   })
 
+  it('accepts a trusted in-process credential source, renews after rotation and bounds DELETE', async () => {
+    let current = 'before-rotation'
+    let accepted = current
+    let deletes = 0
+    const server = await serverWith(async (request, response) => {
+      if (request.method === 'DELETE') {
+        deletes += 1
+        return // The client must not wait indefinitely for an ill-behaved server.
+      }
+      const { id, method } = await rpc(request)
+      if (request.headers.authorization !== 'Bearer ' + accepted) { response.writeHead(401).end(); return }
+      if (method === 'notifications/initialized') { response.writeHead(202).end(); return }
+      const result = method === 'initialize'
+        ? { protocolVersion: PROTOCOL, capabilities: { extensions: { [MCP_SKILLS_EXTENSION]: {} } } }
+        : { skills: [], resultType: 'complete' }
+      response.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': accepted })
+        .end(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    })
+    const transport = new McpHttpTransport({ label: 'test', url: server.url }, () => current)
+    try {
+      await expect(transport.request('skills/list')).resolves.toMatchObject({ resultType: 'complete' })
+      current = accepted = 'after-rotation'
+      await expect(transport.request('skills/list')).resolves.toMatchObject({ resultType: 'complete' })
+      await expect(transport.close()).resolves.toBeUndefined()
+      expect(deletes).toBe(1)
+    } finally {
+      server.close()
+    }
+  })
+
   it('requires secure transport by default and forbids credentials in URLs', () => {
     expect(() => validateMcpHttpSource({ label: 'test', url: 'http://192.0.2.1/mcp' })).toThrow('requires HTTPS')
     expect(() => validateMcpHttpSource({ label: 'test', url: 'https://user:pass@example.test/mcp' })).toThrow('without credentials')
