@@ -26,9 +26,11 @@ SkillFlux 位于 Agent 和 Skill 池之间。自动目录最多包含 `maxActive
 
 ## 快速开始
 
-此 fork 目前验证 DeepSeek Harness `0.2.2-rc.5`，不再声明兼容旧版 0.1.x。
-在 0.2.x 中，Agent 预设内的原生 `skill` 会盖住全局的 SkillFlux 工具。
-先用插件管理器固定提交安装 fork，再按当前配置生成仅禁用原生工具的覆盖配置；不要禁用官方 Registry 或本地文件 Provider：
+此分支验证了 DeepSeek Harness `0.2.2-rc.5` 的桌面端，以及
+`0.2.3-alpha.4` 的 Headless 和核心运行时。不再声明兼容旧版 0.1.x。
+如果 Agent 预设内启用了原生 `skill`，它会盖住全局的 SkillFlux 工具。
+安装后按当前配置生成只禁用原生工具的覆盖配置，不禁用官方 Registry 或本地文件 Provider。
+若只有顶层原生工具（例如 `0.2.3-alpha.4` 的 Headless），Bundle 自带的补丁已经处理，不用生成额外覆盖配置：
 
 ```sh
 dsh --profile web --dump-config | node scripts/dsh-0.2-preset-overlay.mjs > preset-skillflux.overlay.yml

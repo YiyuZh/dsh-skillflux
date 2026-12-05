@@ -28,11 +28,12 @@ of truth. Explicit `/skill-name` invocations remain available separately.
 
 ## Quick Start
 
-This fork targets the DeepSeek Harness `0.2.2-rc.5` runtime on Mini. The
-upstream project's previous 0.1.x requirements don't apply to this fork. On
-current 0.2.x profiles, the stock skill tool in each agent preset shadows a
-global replacement. Keep the official registry and filesystem providers; create
-an overlay just for the stock tool in the applicable presets:
+This branch targets DeepSeek Harness `0.2.2-rc.5` and `0.2.3-alpha.4` (validated desktop on the former and headless/Core on the latter). On profiles with
+a stock skill tool inside an Agent preset, it shadows a global replacement. Keep
+the official registry and filesystem providers; create an overlay just for the
+stock tool in the applicable presets. When there is only a top-level stock tool
+(as in `0.2.3-alpha.4` headless), the bundle patch is enough and no extra
+overlay is required:
 
 ```sh
 dsh --profile web --dump-config | node scripts/dsh-0.2-preset-overlay.mjs > preset-skillflux.overlay.yml
