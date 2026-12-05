@@ -4,6 +4,108 @@ import { SkillDefinition, SkillSummary } from "@deepseek-ai/dsh-skill";
 import { ChildProcess, SpawnOptions } from "node:child_process";
 import { Agent } from "@deepseek-ai/dsh-agent";
 import "@deepseek-ai/dsh-session";
+//#region src/mcp-source.d.ts
+declare const MCP_SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
+declare const MCP_MAX_RESOURCES_PER_SKILL = 512;
+declare const MCP_MAX_SKILL_BYTES: number;
+declare const MCP_MAX_LIST_PAGES = 10;
+/**
+ * Transport-agnostic JSON-RPC client for the MCP Skills extension
+ * (`io.modelcontextprotocol/skills`). The transport only moves requests and
+ * results; every response is validated and every retrieved byte is verified
+ * against the entry digest before it is considered skill content.
+ *
+ * This adapter performs discovery and loading only. It never executes skill
+ * content and never opens a general MCP dispatch sandbox.
+ */
+interface McpTransport {
+  /**
+   * Issue one JSON-RPC request and resolve with its `result`, or reject with
+   * an `McpError` carrying the JSON-RPC error code, or any other Error.
+   */
+  request(method: string, params?: unknown, signal?: AbortSignal): Promise<unknown>;
+}
+declare class McpError extends Error {
+  readonly code: number;
+  constructor(code: number, message: string);
+}
+/** Fetch the raw bytes for one verified resource URI. */
+type McpResourceReader = (uri: string, signal?: AbortSignal) => Promise<Buffer>;
+declare function assertMcpServerLabel(label: string): void;
+/** The skill's root URI: its SKILL.md URI with the `/SKILL.md` suffix removed. */
+declare function mcpSkillRoot(skillUri: string): string | undefined;
+/**
+ * Map a resource URI to its path relative to the skill directory root, or
+ * undefined when the URI is outside the skill's directory or unsafe.
+ */
+declare function mcpRelativePath(skillUri: string, resourceUri: string): string | undefined;
+declare function parseMcpSkillResource(value: unknown): McpSkillResource | undefined;
+/**
+ * Validate one `Skill` entry per SEP-2640 and the stable skills.mdx. Entries
+ * whose `resources` is `"dynamic"` cannot be content-bound and are refused.
+ */
+declare function validateMcpSkillEntry(value: unknown): McpSkillEntry | undefined;
+/** One-way fingerprint of the content-bound set: sorted `[uri, digest, size]`. */
+declare function mcpContentBoundKey(entry: Pick<McpSkillEntry, 'resources'>): string;
+/** Field-by-field JSON equality for the frontmatter verification requirement. */
+declare function mcpFrontmatterEqual(parsed: unknown, expected: unknown): boolean;
+interface McpCandidateOptions {
+  /** Host-assigned labels whose skills may carry `trusted` evidence. */
+  readonly trustedServers?: readonly string[];
+}
+/** Build governed candidates for one host-assigned server label. */
+declare function mcpCandidates(serverLabel: string, entries: readonly McpSkillEntry[], options?: McpCandidateOptions): McpCandidate[];
+interface McpSkillListing {
+  readonly entries: McpSkillEntry[];
+  /** True when pagination was truncated or any entry was invalid and dropped. */
+  readonly partial: boolean;
+}
+declare class McpSkillsClient {
+  private readonly transport;
+  constructor(transport: McpTransport);
+  /**
+   * Enumerate a server's skills through `skills/list`, following pagination
+   * up to `MCP_MAX_LIST_PAGES`. Invalid entries are dropped and reported via
+   * `partial`; this never weakens the entry validation at load time.
+   */
+  listSkills(signal?: AbortSignal): Promise<McpSkillListing>;
+  /** Fetch and validate one skill entry by its SKILL.md URI. */
+  getSkill(uri: string, signal?: AbortSignal): Promise<McpSkillEntry>;
+  /**
+   * Read one resource through `resources/read` and return its raw bytes.
+   * Digest and size verification happens at the cache/install boundary.
+   */
+  readResource(uri: string, signal?: AbortSignal): Promise<Buffer>;
+}
+//#endregion
+//#region src/mcp-http-transport.d.ts
+interface McpHttpSourceOptions {
+  readonly label: string;
+  readonly url: string;
+  /** Name of an environment variable; the token itself never belongs in the profile. */
+  readonly bearerTokenEnv?: string;
+  /** Permit unencrypted private-network traffic explicitly. Loopback is always permitted. */
+  readonly allowInsecureHttp?: boolean;
+  readonly requestTimeoutMs?: number;
+}
+/** Read-only Streamable HTTP MCP transport; only explicitly configured Skills sources use it. */
+declare class McpHttpTransport implements McpTransport {
+  private readonly options;
+  private readonly endpoint;
+  private readonly timeout;
+  private readonly lifetime;
+  private pendingConnection?;
+  private activeConnection?;
+  private nextId;
+  constructor(options: McpHttpSourceOptions);
+  request(method: string, params?: unknown, signal?: AbortSignal): Promise<unknown>;
+  close(): Promise<void>;
+  private terminate;
+  private connection;
+  private initialize;
+  private post;
+}
+//#endregion
 //#region src/types.d.ts
 type ApprovalPolicy = 'always' | 'session' | 'automatic';
 type RemoteDiscovery = 'automatic' | 'on-demand' | 'off';
@@ -80,6 +182,7 @@ interface SkillFluxConfig {
   readonly mcpTrustedServers?: string[];
   /** Host-assigned MCP server labels whose skills are always refused. */
   readonly mcpBlockedServers?: string[];
+  readonly mcpHttpSources?: McpHttpSourceOptions[];
   readonly routes?: RouteRule[];
 }
 interface ResolvedSkillFluxConfig {
@@ -130,6 +233,7 @@ interface ResolvedSkillFluxConfig {
   readonly mcpDiscovery: McpDiscovery;
   readonly mcpTrustedServers: readonly string[];
   readonly mcpBlockedServers: readonly string[];
+  readonly mcpHttpSources: readonly McpHttpSourceOptions[];
   readonly routes: readonly RouteRule[];
 }
 interface EmbeddingRouterStats {
@@ -410,80 +514,6 @@ type RemoteCandidateVerifier = (candidate: Pick<RemoteCandidate, 'source' | 'ref
  * requested name and return the immutable blobs in that Skill directory.
  */
 declare function verifyUniqueRemoteSkill(candidate: Pick<RemoteCandidate, 'source' | 'ref' | 'skillId' | 'path' | 'skillFileHash'>, signal?: AbortSignal): Promise<VerifiedRemoteSkill>;
-//#endregion
-//#region src/mcp-source.d.ts
-declare const MCP_SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
-declare const MCP_MAX_RESOURCES_PER_SKILL = 512;
-declare const MCP_MAX_SKILL_BYTES: number;
-declare const MCP_MAX_LIST_PAGES = 10;
-/**
- * Transport-agnostic JSON-RPC client for the MCP Skills extension
- * (`io.modelcontextprotocol/skills`). The transport only moves requests and
- * results; every response is validated and every retrieved byte is verified
- * against the entry digest before it is considered skill content.
- *
- * This adapter performs discovery and loading only. It never executes skill
- * content and never opens a general MCP dispatch sandbox.
- */
-interface McpTransport {
-  /**
-   * Issue one JSON-RPC request and resolve with its `result`, or reject with
-   * an `McpError` carrying the JSON-RPC error code, or any other Error.
-   */
-  request(method: string, params?: unknown): Promise<unknown>;
-}
-declare class McpError extends Error {
-  readonly code: number;
-  constructor(code: number, message: string);
-}
-/** Fetch the raw bytes for one verified resource URI. */
-type McpResourceReader = (uri: string, signal?: AbortSignal) => Promise<Buffer>;
-declare function assertMcpServerLabel(label: string): void;
-/** The skill's root URI: its SKILL.md URI with the `/SKILL.md` suffix removed. */
-declare function mcpSkillRoot(skillUri: string): string | undefined;
-/**
- * Map a resource URI to its path relative to the skill directory root, or
- * undefined when the URI is outside the skill's directory or unsafe.
- */
-declare function mcpRelativePath(skillUri: string, resourceUri: string): string | undefined;
-declare function parseMcpSkillResource(value: unknown): McpSkillResource | undefined;
-/**
- * Validate one `Skill` entry per SEP-2640 and the stable skills.mdx. Entries
- * whose `resources` is `"dynamic"` cannot be content-bound and are refused.
- */
-declare function validateMcpSkillEntry(value: unknown): McpSkillEntry | undefined;
-/** One-way fingerprint of the content-bound set: sorted `[uri, digest, size]`. */
-declare function mcpContentBoundKey(entry: Pick<McpSkillEntry, 'resources'>): string;
-/** Field-by-field JSON equality for the frontmatter verification requirement. */
-declare function mcpFrontmatterEqual(parsed: unknown, expected: unknown): boolean;
-interface McpCandidateOptions {
-  /** Host-assigned labels whose skills may carry `trusted` evidence. */
-  readonly trustedServers?: readonly string[];
-}
-/** Build governed candidates for one host-assigned server label. */
-declare function mcpCandidates(serverLabel: string, entries: readonly McpSkillEntry[], options?: McpCandidateOptions): McpCandidate[];
-interface McpSkillListing {
-  readonly entries: McpSkillEntry[];
-  /** True when pagination was truncated or any entry was invalid and dropped. */
-  readonly partial: boolean;
-}
-declare class McpSkillsClient {
-  private readonly transport;
-  constructor(transport: McpTransport);
-  /**
-   * Enumerate a server's skills through `skills/list`, following pagination
-   * up to `MCP_MAX_LIST_PAGES`. Invalid entries are dropped and reported via
-   * `partial`; this never weakens the entry validation at load time.
-   */
-  listSkills(signal?: AbortSignal): Promise<McpSkillListing>;
-  /** Fetch and validate one skill entry by its SKILL.md URI. */
-  getSkill(uri: string, signal?: AbortSignal): Promise<McpSkillEntry>;
-  /**
-   * Read one resource through `resources/read` and return its raw bytes.
-   * Digest and size verification happens at the cache/install boundary.
-   */
-  readResource(uri: string, signal?: AbortSignal): Promise<Buffer>;
-}
 //#endregion
 //#region src/cache.d.ts
 declare function isLoopbackProxyFailure(error: unknown): boolean;
@@ -1070,5 +1100,5 @@ declare class SkillFluxService extends Service {
   private scheduleSessionCachePrune;
 }
 //#endregion
-export { type AdaptiveUsageOptions, type ApprovalPolicy, type CacheEntry, type CacheInventoryStats, type CacheManifest, type CachePruneDecision, type CachePrunePlan, type CachePrunePolicy, type CachePruneReason, type CacheUsageEvidence, type CachedCandidate, type CandidateOrigin, type CandidateRoutingMetadata, type CandidateSelection, type CatalogStats, type EmbeddingProvider, EmbeddingRouter, type EmbeddingRouterOptions, type EmbeddingRouterStats, MCP_MAX_LIST_PAGES, MCP_MAX_RESOURCES_PER_SKILL, MCP_MAX_SKILL_BYTES, MCP_SKILLS_EXTENSION, type McpCandidate, type McpCandidateOptions, type McpDiscovery, McpError, type McpResourceReader, type McpSkillEntry, type McpSkillFrontmatter, type McpSkillListing, type McpSkillResource, McpSkillsClient, McpStdioTransport, type McpStdioTransportOptions, type McpTransport, type MountedSkill, REGISTRY_MAX_DESCRIPTION_LENGTH, REGISTRY_MAX_ENTRIES, type RegistryCandidate, type RegistryDiscovery, RegistryIndexClient, type RegistryIndexEntry, type RegistryIndexListing, type RegistryIndexTransport, type RegistryTier, type RemoteCandidate, type RemoteCandidateVerifier, type RemoteDiscovery, RemoteDiscoveryCache, type RemoteDiscoveryCacheHit, type RemoteDiscoveryCacheOptions, type RemoteDiscoveryCacheState, type RemoteDiscoveryCacheStats, RemoteDiscoveryClient, type RemoteDiscoveryOptions, type RemoteDiscoveryProvider, type RemoteEvidenceInput, type RemoteQualityBreakdown, type RemoteQualityEvidence, type RemoteQualityInput, type RemoteQualitySignal, type RemoteQualityWarning, type RemoteSourceHealth, type RemoteTrustLevel, type RemoteTrustPolicy, type ResolvedSkillFluxConfig, type RouteRule, type RouterMode, type RoutingTrace, SkillCache, type SkillFluxCandidate, type SkillFluxCatalog, type SkillFluxConfig, SkillFluxService, SkillFluxService as default, type SkillUsageIdentity, type SkillUsageRecord, type TokenEstimate, type TokenEstimatorKind, type TokenMeterLike, type TokenMeterMeasurement, UsageStore, type UsageStoreOptions, type VerifiedRemoteSkill, assertMcpServerLabel, compareRemoteCandidates, compareRemoteTrust, deduplicateRemoteCandidates, estimateCatalogEntries, estimateCatalogTokens, estimateTextTokens, estimateWithMeter, inspectSkillDirectory, isLoopbackProxyFailure, mcpCandidates, mcpContentBoundKey, mcpFrontmatterEqual, mcpRelativePath, mcpSkillRoot, name, normalizeText, parseMcpSkillResource, parseSkillMarkdown, planCachePrune, remoteDiscoveryCacheState, remoteQualityEvidence, remoteQualityScore, remoteTrustPolicyAllows, resolveTokenMeter, routeScore, selectCandidates, tokenize, validateMcpSkillEntry, validateRegistryIndexEntry, verifyUniqueRemoteSkill };
+export { type AdaptiveUsageOptions, type ApprovalPolicy, type CacheEntry, type CacheInventoryStats, type CacheManifest, type CachePruneDecision, type CachePrunePlan, type CachePrunePolicy, type CachePruneReason, type CacheUsageEvidence, type CachedCandidate, type CandidateOrigin, type CandidateRoutingMetadata, type CandidateSelection, type CatalogStats, type EmbeddingProvider, EmbeddingRouter, type EmbeddingRouterOptions, type EmbeddingRouterStats, MCP_MAX_LIST_PAGES, MCP_MAX_RESOURCES_PER_SKILL, MCP_MAX_SKILL_BYTES, MCP_SKILLS_EXTENSION, type McpCandidate, type McpCandidateOptions, type McpDiscovery, McpError, type McpHttpSourceOptions, McpHttpTransport, type McpResourceReader, type McpSkillEntry, type McpSkillFrontmatter, type McpSkillListing, type McpSkillResource, McpSkillsClient, McpStdioTransport, type McpStdioTransportOptions, type McpTransport, type MountedSkill, REGISTRY_MAX_DESCRIPTION_LENGTH, REGISTRY_MAX_ENTRIES, type RegistryCandidate, type RegistryDiscovery, RegistryIndexClient, type RegistryIndexEntry, type RegistryIndexListing, type RegistryIndexTransport, type RegistryTier, type RemoteCandidate, type RemoteCandidateVerifier, type RemoteDiscovery, RemoteDiscoveryCache, type RemoteDiscoveryCacheHit, type RemoteDiscoveryCacheOptions, type RemoteDiscoveryCacheState, type RemoteDiscoveryCacheStats, RemoteDiscoveryClient, type RemoteDiscoveryOptions, type RemoteDiscoveryProvider, type RemoteEvidenceInput, type RemoteQualityBreakdown, type RemoteQualityEvidence, type RemoteQualityInput, type RemoteQualitySignal, type RemoteQualityWarning, type RemoteSourceHealth, type RemoteTrustLevel, type RemoteTrustPolicy, type ResolvedSkillFluxConfig, type RouteRule, type RouterMode, type RoutingTrace, SkillCache, type SkillFluxCandidate, type SkillFluxCatalog, type SkillFluxConfig, SkillFluxService, SkillFluxService as default, type SkillUsageIdentity, type SkillUsageRecord, type TokenEstimate, type TokenEstimatorKind, type TokenMeterLike, type TokenMeterMeasurement, UsageStore, type UsageStoreOptions, type VerifiedRemoteSkill, assertMcpServerLabel, compareRemoteCandidates, compareRemoteTrust, deduplicateRemoteCandidates, estimateCatalogEntries, estimateCatalogTokens, estimateTextTokens, estimateWithMeter, inspectSkillDirectory, isLoopbackProxyFailure, mcpCandidates, mcpContentBoundKey, mcpFrontmatterEqual, mcpRelativePath, mcpSkillRoot, name, normalizeText, parseMcpSkillResource, parseSkillMarkdown, planCachePrune, remoteDiscoveryCacheState, remoteQualityEvidence, remoteQualityScore, remoteTrustPolicyAllows, resolveTokenMeter, routeScore, selectCandidates, tokenize, validateMcpSkillEntry, validateRegistryIndexEntry, verifyUniqueRemoteSkill };
 //# sourceMappingURL=index.d.ts.map

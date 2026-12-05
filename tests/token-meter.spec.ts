@@ -1,9 +1,11 @@
+import SessionProjections from '@deepseek-ai/dsh-session-projection'
+import { mockInbox, mockModel, modelSelection } from '../scripts/dsh-runtime-testkit.mjs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import AgentRegistry, { agentEvents, Inbox, type Agent } from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { Session, SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
@@ -150,6 +152,7 @@ async function setup(
   const context = new Context()
   await mount(context, SystemPrompt)
   await mount(context, ToolRuntime)
+  await mount(context, SessionProjections)
   await mount(context, AgentRegistry)
   await mount(context, SkillRegistry)
   await mount(context, CommandRuntime)
@@ -170,12 +173,12 @@ async function setup(
 
 function fakeAgent(ctx: Context = new Context()): Agent {
   const id = SessionId('skillflux-token-meter-test')
-  const session = Session.create(id, [], { version: 0, id, createdAt: 0, cwd: '/workspace' })
+  const session = Session.create(id, [], { version: 4, isSeeded: false, id, createdAt: 0, cwd: '/workspace' })
   return {
     id,
     options: {},
     session,
-    inbox: new Inbox(session, { inserted() {}, discarded() {}, claimed() {} }),
+    inbox: mockInbox, model: mockModel,
     status: 'running',
     ctx,
     send() {},
@@ -197,7 +200,7 @@ async function propose(
 ) {
   return await agentEvents(context, agent).waterfall(
     'agent/pre-step',
-    { messages, turn, step: 1, signal },
+    { modelSelection, messages, turn, step: 1, signal },
     () => Promise.resolve({ kind: 'enter' as const, messages }),
   )
 }

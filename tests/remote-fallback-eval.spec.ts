@@ -1,14 +1,16 @@
+import SessionProjections from '@deepseek-ai/dsh-session-projection'
+import { mockInbox, mockModel, modelSelection, executeTestTool } from '../scripts/dsh-runtime-testkit.mjs'
 import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import AgentRegistry, { agentEvents, Inbox, type Agent } from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
-import { CallId, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { ToolCallId, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
@@ -44,7 +46,7 @@ async function fixture(results: Result[], config: SkillFluxConfig = {}) {
   cleanups.push(() => rm(root, { recursive: true, force: true }))
   vi.stubEnv('DSH_HOME', root)
   const context = new Context()
-  for (const plugin of [SystemPrompt, ToolRuntime, AgentRegistry, SkillRegistry, CommandRuntime]) {
+  for (const plugin of [SystemPrompt, ToolRuntime, SessionProjections, AgentRegistry, SkillRegistry, CommandRuntime]) {
     const fiber = context.plugin(plugin)
     await fiber.await()
     cleanups.push(fiber.dispose)
@@ -56,10 +58,10 @@ async function fixture(results: Result[], config: SkillFluxConfig = {}) {
   await fiber.await()
   cleanups.push(fiber.dispose)
   const id = SessionId('remote-fallback')
-  const session = Session.create(id, [], { version: 0, id, createdAt: 0, cwd: root })
+  const session = Session.create(id, [], { version: 4, isSeeded: false, id, createdAt: 0, cwd: root })
   const agent = {
     id, options: {}, session, status: 'running', ctx: context,
-    inbox: new Inbox(session, { inserted() {}, discarded() {}, claimed() {} }),
+    inbox: mockInbox, model: mockModel,
     send() {}, followup() {}, steer() {}, cancel() {},
     inject() { throw new Error('must not inject during routing') },
     runMaintenance: task => task(new AbortController().signal),
@@ -110,18 +112,18 @@ async function fixture(results: Result[], config: SkillFluxConfig = {}) {
   vi.spyOn(internals.remote, 'searchWithStatus').mockResolvedValue({ candidates, complete: true })
   const messages = [createUserMessage({ content: [{ type: 'text', text: 'Read the tables in this PDF' }], source: { kind: 'user' } })]
   const propose = (signal = new AbortController().signal) => agentEvents(context, agent).waterfall(
-    'agent/pre-step', { messages, turn: 1, step: 1, signal },
+    'agent/pre-step', { messages, turn: 1, step: 1, modelSelection, signal },
     () => Promise.resolve({ kind: 'enter' as const, messages }),
   )
-  const callSkill = (name = 'pdf-reader', signal = new AbortController().signal) => context.tools.execute({
-    callId: CallId(`lazy-load-${name}`),
+  const callSkill = (name = 'pdf-reader', signal = new AbortController().signal) => executeTestTool(context, {
+    callId: ToolCallId(`lazy-load-${name}`),
     name: 'skill',
     arguments: { name },
     agent,
     signal,
   })
   const endTurn = () => context.emit(scopeTarget(session, undefined), 'session/event', session, {
-    type: 'turn/end', seq: 1, time: 1, data: { turn: 1, reason: { kind: 'completed' } },
+    type: 'turn/end', seq: SessionSeq(1), time: 1, data: { turn: 1, reason: { kind: 'completed' } },
   })
   return { context, agent, candidates, attempts, internals, verify, markdown, propose, callSkill, endTurn }
 }
@@ -200,8 +202,8 @@ describe('automatic remote fallback evaluation', () => {
     await f.propose()
     await expect(f.callSkill()).resolves.toMatchObject({ isError: true })
     await expect(f.context.skillFlux.mount(f.agent, f.candidates[0]!.id)).rejects.toThrow('unknown or expired')
-    await f.context.tools.execute({
-      callId: CallId('retry-remote-search'), name: 'skillflux_search', arguments: { query: 'PDF', remote: true },
+    await executeTestTool(f.context, {
+      callId: ToolCallId('retry-remote-search'), name: 'skillflux_search', arguments: { query: 'PDF', remote: true },
       agent: f.agent, signal: new AbortController().signal,
     })
     await f.context.skillFlux.mount(f.agent, f.candidates[0]!.id)

@@ -26,35 +26,16 @@ SkillFlux 位于 Agent 和 Skill 池之间。自动目录最多包含 `maxActive
 
 ## 快速开始
 
-你需要 Node.js `22.20.0` 或更高版本，以及使用 `0.1.1-rc.2` 包版本的
-DeepSeek Harness profile。
+此 fork 目前验证 DeepSeek Harness `0.2.2-rc.5`，不再声明兼容旧版 0.1.x。
+在 0.2.x 中，Agent 预设内的原生 `skill` 会盖住全局的 SkillFlux 工具。
+先用插件管理器固定提交安装 fork，再按当前配置生成仅禁用原生工具的覆盖配置；不要禁用官方 Registry 或本地文件 Provider：
 
-1. 将 SkillFlux 安装到正在使用的 profile：
+```sh
+dsh --profile web --dump-config | node scripts/dsh-0.2-preset-overlay.mjs > preset-skillflux.overlay.yml
+dsh --profile web --patch preset-skillflux.overlay.yml
+````
 
-   ```bash
-   dsh plugin --profile web add github:YiyuZh/dsh-skillflux
-   ```
-
-   如果使用其他 profile，将 `web` 替换为对应名称，例如 `headless`。
-
-2. 重启该 Harness profile。
-
-3. 在 DSH 会话中验证运行状态：
-
-   ```text
-   /skillflux status
-   ```
-
-如需可复现部署，请固定提交：
-
-```bash
-dsh plugin --profile web add github:YiyuZh/dsh-skillflux#<commit-sha>
-```
-
-仓库已经提交构建后的 `lib/`，因此从 GitHub 安装时不会运行 `prepare`
-脚本。Bundle patch 会禁用官方 `tool-skill` 消费层，并以唯一的
-`skillflux` Loader ID 挂载本插件。官方 `skill` Registry 和
-`skill-filesystem` Provider 保持启用。
+上述脚本从已安装依赖的项目目录运行。覆盖配置请留在本机，升级 Harness 后重新生成，不要继续套用旧版预设。
 
 ## 工作方式
 
@@ -451,10 +432,20 @@ const transport = new McpStdioTransport({ command: 'node', args: ['server.mjs'] 
 ctx.skillFlux.registerMcpSource('docs-server', new McpSkillsClient(transport))
 ```
 
-SSE 与 Streamable HTTP 传输仍由接入方提供：实现 `McpTransport` 的
-`request(method, params)` 后传给 `McpSkillsClient` 即可。`pnpm test:mcp-live`
-会针对随包的一致性服务器验证 stdio 传输，并包含篡改 digest 的 fail-closed
-场景。
+Streamable HTTP（协议 2025-11-25）可在 SkillFlux 插件配置中显式添加：
+
+```yaml
+mcpHttpSources:
+  - label: home-gateway
+    url: https://gateway.example.net/mcp
+    bearerTokenEnv: SKILLFLUX_GATEWAY_TOKEN
+```
+
+把实际令牌通过环境变量传给 Harness 进程，不要写进配置文件或 URL。优先使用
+HTTPS；非回环地址的明文 HTTP 只在显式设置 `allowInsecureHttp: true` 时允许。
+该配置不会自动导入 Harness 现有 MCP，也不改变技能的信任和审批规则。服务必须声明
+Skills 扩展。HTTP 适配器只允许技能发现及资源读取，支持 JSON 响应及请求内 SSE，
+会在会话过期的 HTTP 404 上重新连接一次，不支持独立的旧版 SSE 传输。
 
 列表与远程候选走相同的信任与审批边界。每个条目都按扩展契约校验，`resources`
 为 `"dynamic"` 的技能因无法内容绑定而被拒绝；审批绑定到排序后的
