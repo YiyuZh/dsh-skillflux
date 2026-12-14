@@ -19,6 +19,10 @@ interface Connection {
   readonly bearer: string | undefined
 }
 
+interface ActiveConnection extends Connection {
+  readonly inFlight: Set<Promise<unknown>>
+}
+
 class HttpStatus extends McpError {
   constructor(readonly status: number) {
     super(-32000, `MCP endpoint returned HTTP ${status}`)
@@ -78,6 +82,7 @@ async function readReply(response: Response, id: number): Promise<Record<string,
   const parts: string[] = []
   const data: string[] = []
   let line = ''
+  let skipLF = false
   let bytes = 0
   const match = (message: Record<string, unknown> | undefined): message is Record<string, unknown> =>
     message?.jsonrpc === '2.0' && message.id === id
@@ -94,11 +99,19 @@ async function readReply(response: Response, id: number): Promise<Record<string,
         if (match(message)) return message
         break
       }
-      line += chunk
+      // Dispatch CR immediately, even when the stream stays open. Only suppress
+      // the following LF if it belongs to that same line ending.
+      if (!chunk) {
+        if (done) break
+        continue
+      }
+      const text = skipLF && chunk.startsWith('\n') ? chunk.slice(1) : chunk
+      skipLF = chunk.endsWith('\r')
+      line += text.replace(/\r\n?/gu, '\n')
       for (;;) {
         const end = line.indexOf('\n')
         if (end === -1) break
-        const field = line.slice(0, end).replace(/\r$/u, '')
+        const field = line.slice(0, end)
         line = line.slice(end + 1)
         if (field === '' && data.length > 0) {
           const payload = data.join('\n')
@@ -124,8 +137,9 @@ export class McpHttpTransport implements McpTransport {
   private readonly endpoint: URL
   private readonly timeout: number
   private readonly lifetime = new AbortController()
-  private pendingConnection?: Promise<Connection>
-  private activeConnection?: Connection
+  private pendingConnection?: Promise<ActiveConnection>
+  private activeConnection?: ActiveConnection
+  private readonly cleanups = new Set<Promise<void>>()
   private nextId = 1
 
   constructor(
@@ -146,24 +160,23 @@ export class McpHttpTransport implements McpTransport {
       signal?.throwIfAborted()
       const pending = this.connection()
       const connection = await waitFor(pending, signal)
+      if (connection !== this.activeConnection) continue
       if (this.bearer() !== connection.bearer) {
-        if (this.pendingConnection === pending) {
-          delete this.pendingConnection
-          delete this.activeConnection
-        }
+        this.retire(connection)
         continue
       }
+      const request = this.post(method, params, connection, signal)
+      connection.inFlight.add(request)
       try {
-        return (await this.post(method, params, connection, signal)).result
+        return (await request).result
       } catch (error) {
         if (!(error instanceof HttpStatus) || attempt !== 0 || signal?.aborted) throw error
         const sessionExpired = error.status === 404 && connection.sessionId !== null
         const credentialsRotated = error.status === 401 && this.bearer() !== connection.bearer
         if (!sessionExpired && !credentialsRotated) throw error
-        if (this.pendingConnection === pending) {
-          delete this.pendingConnection
-          delete this.activeConnection
-        }
+        this.retire(connection, sessionExpired)
+      } finally {
+        connection.inFlight.delete(request)
       }
     }
     throw new McpError(-32000, 'MCP HTTP session could not be restored')
@@ -171,14 +184,23 @@ export class McpHttpTransport implements McpTransport {
 
   async close(): Promise<void> {
     this.lifetime.abort()
-    const connection = this.activeConnection
-    delete this.pendingConnection
-    delete this.activeConnection
-    await this.terminate(connection)
+    if (this.activeConnection) this.retire(this.activeConnection)
+    await Promise.all(this.cleanups)
   }
 
-  private async terminate(connection: Connection | undefined): Promise<void> {
-    if (connection?.sessionId == null) return
+  private retire(connection: ActiveConnection, expired = false): void {
+    if (this.activeConnection !== connection) return
+    delete this.pendingConnection
+    delete this.activeConnection
+    if (expired || connection.sessionId === null) return
+    // New credentials can initialize independently while old requests drain.
+    const cleanup = Promise.allSettled(connection.inFlight).then(() => this.terminate(connection))
+    this.cleanups.add(cleanup)
+    void cleanup.then(() => this.cleanups.delete(cleanup))
+  }
+
+  private async terminate(connection: Connection): Promise<void> {
+    if (connection.sessionId === null) return
     const headers = new Headers({
       'MCP-Protocol-Version': PROTOCOL,
       'Mcp-Session-Id': connection.sessionId,
@@ -194,7 +216,7 @@ export class McpHttpTransport implements McpTransport {
     }
   }
 
-  private connection(): Promise<Connection> {
+  private connection(): Promise<ActiveConnection> {
     this.lifetime.signal.throwIfAborted()
     if (this.pendingConnection) return this.pendingConnection
     const pending = this.initialize()
@@ -221,7 +243,7 @@ export class McpHttpTransport implements McpTransport {
     return bearer
   }
 
-  private async initialize(): Promise<Connection> {
+  private async initialize(): Promise<ActiveConnection> {
     const bearer = this.bearer()
     const initial = await this.post('initialize', {
       protocolVersion: PROTOCOL,
@@ -233,7 +255,7 @@ export class McpHttpTransport implements McpTransport {
     if (result?.protocolVersion !== PROTOCOL) {
       throw new McpError(-32000, 'MCP endpoint did not negotiate protocol ' + PROTOCOL)
     }
-    const connection = { sessionId: initial.sessionId, bearer }
+    const connection: ActiveConnection = { sessionId: initial.sessionId, bearer, inFlight: new Set() }
     try {
       await this.post('notifications/initialized', undefined, connection)
       if (record(extensions?.[MCP_SKILLS_EXTENSION]) === undefined) {

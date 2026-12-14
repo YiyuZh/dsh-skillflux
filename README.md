@@ -28,22 +28,33 @@ of truth. Explicit `/skill-name` invocations remain available separately.
 
 ## Quick Start
 
-This branch targets DeepSeek Harness `0.2.2-rc.5` and `0.2.3-alpha.4` (validated desktop on the former and headless/Core on the latter). On profiles with
-a stock skill tool inside an Agent preset, it shadows a global replacement. Keep
-the official registry and filesystem providers; create an overlay just for the
-stock tool in the applicable presets. When there is only a top-level stock tool
-(as in `0.2.3-alpha.4` headless), the bundle patch is enough and no extra
-overlay is required:
+This branch targets DeepSeek Harness `0.2.2-rc.5` and `0.2.3-alpha.4` (validated desktop on the former and headless/Core on the latter).
+
+Install the reviewed commit into your profile. Replace `<commit-sha>` with
+the full SHA, use the fork owner if installing from a fork, and replace
+`web` throughout if you use a different profile.
+
+```sh
+dsh plugin --profile web add 'github:YiyuZh/dsh-skillflux#<commit-sha>'
+```
+
+Restart that profile and run `/skillflux status` in a DSH conversation.
+Confirm SkillFlux is loaded before disabling any stock tool.
+
+If the stock `skill` tool is only at the top level (as in `0.2.3-alpha.4`
+headless), the bundle patch is sufficient. **Skip the commands below.**
+
+If an Agent preset defines its own `skill` tool, it shadows SkillFlux.
+From a checkout of the same commit with dependencies installed, generate
+an overlay for those presets. It keeps the registry and filesystem providers enabled.
 
 ```sh
 dsh --profile web --dump-config | node scripts/dsh-0.2-preset-overlay.mjs > preset-skillflux.overlay.yml
 dsh --profile web --patch preset-skillflux.overlay.yml
-````
+```
 
-Run the commands from a checkout with its dependencies installed. Install the
-fork through the profile plugin manager, pinning the reviewed commit. Keep the
-overlay local: it copies the verified preset definitions. Regenerate it after a
-Harness update instead of holding older preset definitions in place.
+Keep the overlay local and regenerate it after Harness updates because it
+copies the current preset definitions.
 
 ## How it works
 

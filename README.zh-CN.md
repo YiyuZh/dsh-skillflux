@@ -28,16 +28,30 @@ SkillFlux 位于 Agent 和 Skill 池之间。自动目录最多包含 `maxActive
 
 此分支验证了 DeepSeek Harness `0.2.2-rc.5` 的桌面端，以及
 `0.2.3-alpha.4` 的 Headless 和核心运行时。不再声明兼容旧版 0.1.x。
+
+将 `<commit-sha>` 替换为已审核提交的完整 SHA。如果从 Fork 安装，请将
+`YiyuZh` 换成 Fork 所有者。下面以 `web` 为例，使用其他配置时请统一替换配置名。
+
+```sh
+dsh plugin --profile web add 'github:YiyuZh/dsh-skillflux#<commit-sha>'
+```
+
+重启对应的 Harness 配置，在 DSH 对话中运行 `/skillflux status`。
+确认 SkillFlux 已加载后，再考虑禁用原生工具。
+
+若只有顶层原生 `skill` 工具（例如 `0.2.3-alpha.4` 的 Headless），
+Bundle 自带的补丁已处理，**跳过下面的命令**。
+
 如果 Agent 预设内启用了原生 `skill`，它会盖住全局的 SkillFlux 工具。
-安装后按当前配置生成只禁用原生工具的覆盖配置，不禁用官方 Registry 或本地文件 Provider。
-若只有顶层原生工具（例如 `0.2.3-alpha.4` 的 Headless），Bundle 自带的补丁已经处理，不用生成额外覆盖配置：
+在检出同一提交且已安装依赖的项目目录中生成覆盖配置，只禁用预设内的原生工具，
+保留官方 Registry 和本地文件 Provider。
 
 ```sh
 dsh --profile web --dump-config | node scripts/dsh-0.2-preset-overlay.mjs > preset-skillflux.overlay.yml
 dsh --profile web --patch preset-skillflux.overlay.yml
-````
+```
 
-上述脚本从已安装依赖的项目目录运行。覆盖配置请留在本机，升级 Harness 后重新生成，不要继续套用旧版预设。
+覆盖配置请留在本机，升级 Harness 后重新生成，不要继续套用旧版预设。
 
 ## 工作方式
 

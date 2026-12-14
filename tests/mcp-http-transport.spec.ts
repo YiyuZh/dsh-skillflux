@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { McpHttpTransport, validateMcpHttpSource } from '../src/mcp-http-transport.js'
 import { MCP_SKILLS_EXTENSION, McpSkillsClient } from '../src/mcp-source.js'
 
@@ -78,6 +78,33 @@ describe('MCP Streamable HTTP Skills transport', () => {
     }
   })
 
+  it.each(['\r', '\n', '\r\n'])('reads an open SSE stream with %j delimiters', async eol => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+      const { id, method } = JSON.parse(String(init?.body))
+      if (method === 'initialize') return Response.json({
+        jsonrpc: '2.0', id, result: { protocolVersion: PROTOCOL, capabilities: { extensions: { [MCP_SKILLS_EXTENSION]: {} } } },
+      })
+      if (method === 'notifications/initialized') return new Response(null, { status: 202 })
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          // Split CRLF between chunks inside a multiline event. A spurious blank line
+          // would dispatch incomplete JSON. Leave the stream open after the reply.
+          controller.enqueue(Buffer.from('data: {"jsonrpc":"2.0",' + eol[0]))
+          controller.enqueue(Buffer.from(eol.slice(1) + `data: "id":${id},"result":42}` + eol + eol))
+          init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason))
+        },
+      })
+      return new Response(stream, { headers: { 'content-type': 'text/event-stream' } })
+    })
+    const transport = new McpHttpTransport({ label: 'test', url: 'https://example.test', requestTimeoutMs: 500 })
+    try {
+      await expect(transport.request('skills/list')).resolves.toBe(42)
+    } finally {
+      await transport.close()
+      fetchSpy.mockRestore()
+    }
+  })
+
   it('does not send requests to endpoints without an advertised Skills extension', async () => {
     const methods: string[] = []
     const server = await serverWith(async (request, response) => {
@@ -99,31 +126,55 @@ describe('MCP Streamable HTTP Skills transport', () => {
     }
   })
 
-  it('accepts a trusted in-process credential source, renews after rotation and bounds DELETE', async () => {
+  it('retires each rotated session with its own bearer after pending requests finish', async () => {
     let current = 'before-rotation'
-    let accepted = current
-    let deletes = 0
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const deletes: unknown[] = []
+    let generation = 0
     const server = await serverWith(async (request, response) => {
       if (request.method === 'DELETE') {
-        deletes += 1
+        deletes.push([request.headers['mcp-session-id'], request.headers.authorization])
+        if (request.headers['mcp-session-id'] !== 'session-3') response.writeHead(204).end()
         return // The client must not wait indefinitely for an ill-behaved server.
       }
       const { id, method } = await rpc(request)
-      if (request.headers.authorization !== 'Bearer ' + accepted) { response.writeHead(401).end(); return }
+      if (method === 'initialize') generation++
+      if (method === 'skills/get') {
+        started.resolve()
+        await release.promise
+      }
+      if (method === 'resources/read' && generation === 2) {
+        current = 'third'
+        response.writeHead(401).end()
+        return
+      }
       if (method === 'notifications/initialized') { response.writeHead(202).end(); return }
       const result = method === 'initialize'
         ? { protocolVersion: PROTOCOL, capabilities: { extensions: { [MCP_SKILLS_EXTENSION]: {} } } }
         : { skills: [], resultType: 'complete' }
-      response.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': accepted })
+      response.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'session-' + generation })
         .end(JSON.stringify({ jsonrpc: '2.0', id, result }))
     })
     const transport = new McpHttpTransport({ label: 'test', url: server.url }, () => current)
     try {
       await expect(transport.request('skills/list')).resolves.toMatchObject({ resultType: 'complete' })
-      current = accepted = 'after-rotation'
+      const pending = transport.request('skills/get')
+      await started.promise
+      current = 'after-rotation'
       await expect(transport.request('skills/list')).resolves.toMatchObject({ resultType: 'complete' })
+      expect(deletes).toEqual([])
+      release.resolve()
+      await pending
+      await expect.poll(() => deletes).toEqual([['session-1', 'Bearer before-rotation']])
+      await transport.request('resources/read')
+      await expect.poll(() => deletes).toHaveLength(2)
       await expect(transport.close()).resolves.toBeUndefined()
-      expect(deletes).toBe(1)
+      expect(deletes).toEqual([
+        ['session-1', 'Bearer before-rotation'],
+        ['session-2', 'Bearer after-rotation'],
+        ['session-3', 'Bearer third'],
+      ])
     } finally {
       server.close()
     }

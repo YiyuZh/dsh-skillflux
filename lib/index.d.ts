@@ -98,12 +98,14 @@ declare class McpHttpTransport implements McpTransport {
   private readonly lifetime;
   private pendingConnection?;
   private activeConnection?;
+  private readonly cleanups;
   private nextId;
   constructor(options: McpHttpSourceOptions,
   /** For programmatic sources only; supplied by trusted local code. It receives no server data. */
   resolveBearer?: (() => string | undefined) | undefined);
   request(method: string, params?: unknown, signal?: AbortSignal): Promise<unknown>;
   close(): Promise<void>;
+  private retire;
   private terminate;
   private connection;
   private bearer;
