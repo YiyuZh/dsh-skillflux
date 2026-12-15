@@ -84,8 +84,12 @@ async function readReply(response: Response, id: number): Promise<Record<string,
   let line = ''
   let skipLF = false
   let bytes = 0
-  const match = (message: Record<string, unknown> | undefined): message is Record<string, unknown> =>
-    message?.jsonrpc === '2.0' && message.id === id
+  const match = (message: Record<string, unknown> | undefined): message is Record<string, unknown> => {
+    if (message?.jsonrpc !== '2.0' || message.id !== id || 'method' in message) return false
+    if (!Object.hasOwn(message, 'error')) return Object.hasOwn(message, 'result')
+    const error = record(message.error)
+    return !Object.hasOwn(message, 'result') && Number.isInteger(error?.code) && typeof error?.message === 'string'
+  }
   try {
     for (;;) {
       const { done, value } = await reader.read()
@@ -252,11 +256,11 @@ export class McpHttpTransport implements McpTransport {
     }, { sessionId: null, bearer })
     const result = record(initial.result)
     const extensions = record(record(result?.capabilities)?.extensions)
-    if (result?.protocolVersion !== PROTOCOL) {
-      throw new McpError(-32000, 'MCP endpoint did not negotiate protocol ' + PROTOCOL)
-    }
     const connection: ActiveConnection = { sessionId: initial.sessionId, bearer, inFlight: new Set() }
     try {
+      if (result?.protocolVersion !== PROTOCOL) {
+        throw new McpError(-32000, 'MCP endpoint did not negotiate protocol ' + PROTOCOL)
+      }
       await this.post('notifications/initialized', undefined, connection)
       if (record(extensions?.[MCP_SKILLS_EXTENSION]) === undefined) {
         throw new McpError(-32601, 'MCP endpoint does not advertise the Skills extension')

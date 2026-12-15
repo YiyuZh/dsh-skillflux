@@ -126,6 +126,63 @@ describe('MCP Streamable HTTP Skills transport', () => {
     }
   })
 
+  it.each([false, true])('ignores server messages before an SSE reply (error=%s)', async isError => {
+    const server = await serverWith(async (request, response) => {
+      const { id, method } = await rpc(request)
+      if (method === 'initialize') {
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+          jsonrpc: '2.0', id, result: { protocolVersion: PROTOCOL, capabilities: { extensions: { [MCP_SKILLS_EXTENSION]: {} } } },
+        }))
+        return
+      }
+      if (method === 'notifications/initialized') { response.writeHead(202).end(); return }
+      expect(method).toBe('skills/list')
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      const send = (fields: object) => response.write('data: ' + JSON.stringify({ jsonrpc: '2.0', ...fields }) + '\n\n')
+      send({ method: 'notifications/progress' })
+      send({ id, method: 'ping' })
+      send({ id, result: 'invalid', error: { code: -32603, message: 'invalid' } })
+      send(isError ? { id, error: { code: -32602, message: 'upstream detail' } } : { id, result: null })
+    })
+    const transport = new McpHttpTransport({ label: 'test', url: server.url, requestTimeoutMs: 1000 })
+    try {
+      const reply = transport.request('skills/list')
+      if (isError) await expect(reply).rejects.toMatchObject({
+        code: -32602, message: 'MCP skills/list failed (JSON-RPC -32602)',
+      })
+      else await expect(reply).resolves.toBeNull()
+    } finally {
+      await transport.close()
+      server.close()
+    }
+  })
+
+  it('attempts to delete only the session allocated by rejected protocol negotiation', async () => {
+    const calls: unknown[] = []
+    const server = await serverWith(async (request, response) => {
+      if (request.method === 'DELETE') {
+        calls.push([request.method, request.headers['mcp-session-id'], request.headers.authorization])
+        response.writeHead(500).end()
+        return
+      }
+      const { id, method } = await rpc(request)
+      calls.push(method)
+      response.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'rejected-session' })
+        .end(JSON.stringify({ jsonrpc: '2.0', id, result: { protocolVersion: '2025-03-26' } }))
+    })
+    const transport = new McpHttpTransport({ label: 'test', url: server.url }, () => 'test-token')
+    try {
+      await expect(transport.request('skills/list')).rejects.toMatchObject({
+        code: -32000, message: 'MCP endpoint did not negotiate protocol ' + PROTOCOL,
+      })
+      await transport.close()
+      expect(calls).toEqual(['initialize', ['DELETE', 'rejected-session', 'Bearer test-token']])
+    } finally {
+      await transport.close()
+      server.close()
+    }
+  })
+
   it('retires each rotated session with its own bearer after pending requests finish', async () => {
     let current = 'before-rotation'
     const started = Promise.withResolvers<void>()
