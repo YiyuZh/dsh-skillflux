@@ -1,3 +1,5 @@
+import SessionProjections from '@deepseek-ai/dsh-session-projection'
+import { mockInbox, mockModel, modelSelection, executeTestTool } from './dsh-runtime-testkit.mjs'
 // Conformance smoke for the bundled stdio MCP transport: spawns the fixture
 // MCP Skills server as a real child process, publishes and lazily loads a
 // skill end to end, verifies the content-bound cache install, and proves the
@@ -9,9 +11,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
-import AgentRegistry, { agentEvents, Inbox } from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { agentEvents } from '@deepseek-ai/dsh-agent'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
-import { CallId, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { ToolCallId, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -28,7 +30,7 @@ async function run(tamper) {
   process.env.DSH_HOME = home
   const context = new Context()
   for (const [plugin, config] of [
-    [SystemPrompt], [ToolRuntime], [AgentRegistry], [SkillRegistry], [CommandRuntime],
+    [SystemPrompt], [ToolRuntime], [SessionProjections], [AgentRegistry], [SkillRegistry], [CommandRuntime],
     [SkillFluxService, {
       approvalPolicy: 'automatic',
       usageTracking: false,
@@ -56,14 +58,14 @@ async function run(tamper) {
     )
 
     const id = SessionId('skillflux-mcp-smoke')
-    const session = Session.create(id, [], { version: 0, id, createdAt: Date.now(), cwd: root })
+    const session = Session.create(id, [], { version: 4, isSeeded: false, id, createdAt: Date.now(), cwd: root })
     const agent = {
       id,
       options: {},
       session,
       status: 'running',
       ctx: context,
-      inbox: new Inbox(session, { inserted() {}, discarded() {}, claimed() {} }),
+      inbox: mockInbox, model: mockModel,
       send() {},
       followup() {},
       steer() {},
@@ -78,15 +80,15 @@ async function run(tamper) {
     })]
     const decision = await agentEvents(context, agent).waterfall(
       'agent/pre-step',
-      { messages, turn: 1, step: 1, signal: AbortSignal.timeout(60_000) },
+      { messages, turn: 1, step: 1, modelSelection, signal: AbortSignal.timeout(60_000) },
       () => Promise.resolve({ kind: 'enter', messages }),
     )
     assert.equal(decision.kind, 'enter')
     const published = context.skillFlux.state(agent).published.candidates
     assert.ok(published.some(candidate => candidate.name === 'refunds' && candidate.origin === 'mcp'))
 
-    const loaded = await context.tools.execute({
-      callId: CallId('skillflux-mcp-smoke-load'),
+    const loaded = await executeTestTool(context, {
+      callId: ToolCallId('skillflux-mcp-smoke-load'),
       name: 'skill',
       arguments: { name: 'refunds' },
       agent,

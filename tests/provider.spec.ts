@@ -1,6 +1,7 @@
+import { mockInbox, mockModel } from '../scripts/dsh-runtime-testkit.mjs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { Inbox, type Agent } from '@deepseek-ai/dsh-agent'
+import { type Agent } from '@deepseek-ai/dsh-agent'
 import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import SkillRegistry, { type SkillCandidate, type SkillDefinition, type SkillLookupOptions, type SkillProviderObservation } from '@deepseek-ai/dsh-skill'
 import {
@@ -66,10 +67,10 @@ async function setupRegistry(): Promise<Context> {
 
 function fakeAgent(context: Context): Agent {
   const id = SessionId('skillflux-provider-test')
-  const session = Session.create(id, [], { version: 0, id, createdAt: 0, cwd: '/workspace' })
+  const session = Session.create(id, [], { version: 4, isSeeded: false, id, createdAt: 0, cwd: '/workspace' })
   return {
     id, options: {}, session, status: 'running', ctx: context,
-    inbox: new Inbox(session, { inserted() {}, discarded() {}, claimed() {} }),
+    inbox: mockInbox, model: mockModel,
     send() {}, followup() {}, steer() {}, cancel() {},
     inject() { throw new Error('must not inject') },
     runMaintenance: task => task(new AbortController().signal),

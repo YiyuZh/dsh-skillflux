@@ -1,3 +1,5 @@
+import SessionProjections from '@deepseek-ai/dsh-session-projection'
+import { mockInbox, mockModel, modelSelection, executeTestTool } from '../scripts/dsh-runtime-testkit.mjs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -6,11 +8,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
-import AgentRegistry, { agentEvents, Inbox, type Agent } from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
-import { CallId, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { ToolCallId, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
-import { Session, SessionId, type UserMessage } from '@deepseek-ai/dsh-session'
+import { Session, SessionId, SessionSeq, type UserMessage } from '@deepseek-ai/dsh-session'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
@@ -50,6 +52,7 @@ async function setup(
   const context = new Context()
   await mount(context, SystemPrompt)
   await mount(context, ToolRuntime)
+  await mount(context, SessionProjections)
   await mount(context, AgentRegistry)
   await mount(context, SkillRegistry)
   await mount(context, CommandRuntime)
@@ -65,12 +68,12 @@ async function setup(
 
 function fakeAgent(ctx: Context = new Context()): Agent {
   const id = SessionId('skillflux-service-test')
-  const session = Session.create(id, [], { version: 0, id, createdAt: 0, cwd: '/workspace' })
+  const session = Session.create(id, [], { version: 4, isSeeded: false, id, createdAt: 0, cwd: '/workspace' })
   return {
     id,
     options: {},
     session,
-    inbox: new Inbox(session, { inserted() {}, discarded() {}, claimed() {} }),
+    inbox: mockInbox, model: mockModel,
     status: 'running',
     ctx,
     send() {},
@@ -92,7 +95,7 @@ async function propose(
 ) {
   return await agentEvents(context, agent).waterfall(
     'agent/pre-step',
-    { messages, turn, step: 1, signal },
+    { modelSelection, messages, turn, step: 1, signal },
     () => Promise.resolve({ kind: 'enter' as const, messages }),
   )
 }
@@ -265,8 +268,8 @@ describe('SkillFlux service', () => {
     expect(restartInternals.state(restartAgent).published.candidates).toMatchObject([
       { name: 'policy-skill', origin: 'cache', source },
     ])
-    const loaded = await communityRestart.tools.execute({
-      callId: CallId('lazy-policy-skill'), name: 'skill', arguments: { name: 'policy-skill' },
+    const loaded = await executeTestTool(communityRestart, {
+      callId: ToolCallId('lazy-policy-skill'), name: 'skill', arguments: { name: 'policy-skill' },
       agent: restartAgent, signal: new AbortController().signal,
     })
     expect(loaded.isError).toBe(false)
@@ -575,7 +578,7 @@ describe('SkillFlux service', () => {
 
     context.emit(scopeTarget(agent.session, undefined), 'session/event', agent.session, {
       type: 'turn/end',
-      seq: 1,
+      seq: SessionSeq(1),
       time: 1,
       data: { turn: 1, reason: { kind: 'completed' } },
     })
@@ -783,8 +786,8 @@ describe('SkillFlux service', () => {
     ])
     expect(context.tools.schemas().map(tool => tool.name)).toEqual(['skill', 'skillflux_search', 'skillflux_mount'])
 
-    const loaded = await context.tools.execute({
-      callId: CallId('skillflux-load'),
+    const loaded = await executeTestTool(context, {
+      callId: ToolCallId('skillflux-load'),
       name: 'skill',
       arguments: { name: 'skill-1' },
       agent,
@@ -801,14 +804,14 @@ describe('SkillFlux service', () => {
     ])
     context.emit(scopeTarget(agent.session, undefined), 'session/event', agent.session, {
       type: 'turn/end',
-      seq: 1,
+      seq: SessionSeq(1),
       time: 1,
       data: { turn: 1, reason: { kind: 'completed' } },
     })
     expect(context.skillFlux.mounted(agent)).toEqual([])
 
-    const denied = await context.tools.execute({
-      callId: CallId('skillflux-load-after-unmount'),
+    const denied = await executeTestTool(context, {
+      callId: ToolCallId('skillflux-load-after-unmount'),
       name: 'skill',
       arguments: { name: 'skill-1' },
       agent,
@@ -903,8 +906,8 @@ describe('SkillFlux service', () => {
     expect((catalog.source as { entries?: unknown }).entries).toEqual([
       { name: 'pdf-reader', description: 'Read and analyze PDF documents' },
     ])
-    const loaded = await context.tools.execute({
-      callId: CallId('lazy-cached-pdf-reader'), name: 'skill', arguments: { name: 'pdf-reader' },
+    const loaded = await executeTestTool(context, {
+      callId: ToolCallId('lazy-cached-pdf-reader'), name: 'skill', arguments: { name: 'pdf-reader' },
       agent, signal: new AbortController().signal,
     })
     expect(loaded.isError).toBe(false)
@@ -961,16 +964,16 @@ describe('SkillFlux service', () => {
     const agent = fakeAgent(context)
     const user = createUserMessage({ content: [{ type: 'text', text: 'Handle this PDF' }], source: { kind: 'user' } })
     await propose(context, agent, [user])
-    const search = await context.tools.execute({
-      callId: CallId('skillflux-search-second'),
+    const search = await executeTestTool(context, {
+      callId: ToolCallId('skillflux-search-second'),
       name: 'skillflux_search',
       arguments: { query: 'second-skill', remote: false },
       agent,
       signal: new AbortController().signal,
     })
     expect(search.isError).toBe(false)
-    const result = await context.tools.execute({
-      callId: CallId('skillflux-mount-over-limit'),
+    const result = await executeTestTool(context, {
+      callId: ToolCallId('skillflux-mount-over-limit'),
       name: 'skillflux_mount',
       arguments: { candidateId: candidateId('registry', 'runtime', '', 'second-skill') },
       agent,
@@ -981,7 +984,7 @@ describe('SkillFlux service', () => {
     expect(context.skillFlux.mounted(agent).map(skill => skill.name)).toEqual(['first-skill'])
     context.emit(scopeTarget(agent.session, undefined), 'session/event', agent.session, {
       type: 'turn/end',
-      seq: 1,
+      seq: SessionSeq(1),
       time: 1,
       data: { turn: 1, reason: { kind: 'completed' } },
     })
@@ -1041,8 +1044,8 @@ describe('SkillFlux service', () => {
     expect(internals.state(agent).published.candidates.map(skill => `${skill.name}:${skill.source}`))
       .toEqual(['pdf-cache:new/repo', 'pdf-cache:old/repo'])
     expect(context.skillFlux.mounted(agent)).toEqual([])
-    const loaded = await context.tools.execute({
-      callId: CallId('lazy-pdf-cache'), name: 'skill', arguments: { name: 'pdf-cache' },
+    const loaded = await executeTestTool(context, {
+      callId: ToolCallId('lazy-pdf-cache'), name: 'skill', arguments: { name: 'pdf-cache' },
       agent, signal: new AbortController().signal,
     })
     expect(loaded.isError).toBe(false)
@@ -1187,8 +1190,8 @@ describe('SkillFlux service', () => {
       return await loadResult
     }
     const agent = fakeAgent(context)
-    const search = await context.tools.execute({
-      callId: CallId('skillflux-search-late'),
+    const search = await executeTestTool(context, {
+      callId: ToolCallId('skillflux-search-late'),
       name: 'skillflux_search',
       arguments: { query: 'late-skill', remote: false },
       agent,
@@ -1265,8 +1268,8 @@ describe('SkillFlux service', () => {
       return await leaseResult
     }
     const agent = fakeAgent(context)
-    await context.tools.execute({
-      callId: CallId('skillflux-search-lease-race'),
+    await executeTestTool(context, {
+      callId: ToolCallId('skillflux-search-lease-race'),
       name: 'skillflux_search',
       arguments: { query: 'lease-race', remote: false },
       agent,
@@ -1400,7 +1403,7 @@ describe('SkillFlux service', () => {
     await snapshotStarted
     context.emit(scopeTarget(agent.session, undefined), 'session/event', agent.session, {
       type: 'turn/end',
-      seq: 1,
+      seq: SessionSeq(1),
       time: 1,
       data: { turn: 1, reason: { kind: 'completed' } },
     })
@@ -1445,8 +1448,8 @@ describe('SkillFlux service', () => {
       return await loadResult
     }
     const agent = fakeAgent(context)
-    await context.tools.execute({
-      callId: CallId('skillflux-search-pending'),
+    await executeTestTool(context, {
+      callId: ToolCallId('skillflux-search-pending'),
       name: 'skillflux_search',
       arguments: { query: 'pending-skill', remote: false },
       agent,
@@ -1505,8 +1508,8 @@ describe('SkillFlux service', () => {
       content: 'CACHED BODY',
     })
     const agent = fakeAgent(context)
-    await context.tools.execute({
-      callId: CallId('skillflux-search-exact'),
+    await executeTestTool(context, {
+      callId: ToolCallId('skillflux-search-exact'),
       name: 'skillflux_search',
       arguments: { query: 'exact-skill', remote: false },
       agent,
@@ -1568,8 +1571,8 @@ describe('SkillFlux service', () => {
       content: 'BODY A',
     })
     const agent = fakeAgent(context)
-    await context.tools.execute({
-      callId: CallId('skillflux-search-moving'),
+    await executeTestTool(context, {
+      callId: ToolCallId('skillflux-search-moving'),
       name: 'skillflux_search',
       arguments: { query: 'moving-skill', remote: false },
       agent,
@@ -1598,8 +1601,8 @@ describe('SkillFlux service', () => {
       content: 'BODY A',
     })
     const agent = fakeAgent(context)
-    await context.tools.execute({
-      callId: CallId('skillflux-search-published-moving'),
+    await executeTestTool(context, {
+      callId: ToolCallId('skillflux-search-published-moving'),
       name: 'skillflux_search',
       arguments: { query: 'published-moving-skill', remote: false },
       agent,
@@ -1725,7 +1728,7 @@ describe('SkillFlux service', () => {
     expect(usage?.result.text).toBe('SkillFlux usage tracking is disabled.')
 
     context.emit(scopeTarget(agent.session, undefined), 'session/event', agent.session, {
-      type: 'turn/end', seq: 1, time: 1, data: { turn: 1, reason: { kind: 'completed' } },
+      type: 'turn/end', seq: SessionSeq(1), time: 1, data: { turn: 1, reason: { kind: 'completed' } },
     })
     expect(context.skillFlux.mounted(agent)).toEqual([])
     expect(context.skillFlux.lastRouting(agent)[0]?.name).toBe('pdf-reader')
@@ -1748,8 +1751,8 @@ describe('SkillFlux service', () => {
     await propose(context, agent, [user])
     expect(await context.skillFlux.usageRecords()).toMatchObject([{ mounts: 1, uses: 0, name: 'pdf-reader' }])
 
-    const loaded = await context.tools.execute({
-      callId: CallId('skillflux-usage-load'),
+    const loaded = await executeTestTool(context, {
+      callId: ToolCallId('skillflux-usage-load'),
       name: 'skill',
       arguments: { name: 'pdf-reader' },
       agent,
@@ -1806,8 +1809,8 @@ describe('SkillFlux service', () => {
     const status = await context.commands.execute(agent, '/skillflux status', [], new AbortController().signal)
     expect(status?.result.text).toContain(`~${oneSkillBudget} estimated tokens; budget ${oneSkillBudget}`)
 
-    await context.tools.execute({
-      callId: CallId('skillflux-budget-search'),
+    await executeTestTool(context, {
+      callId: ToolCallId('skillflux-budget-search'),
       name: 'skillflux_search',
       arguments: { query: 'second-skill', remote: false },
       agent,

@@ -1,3 +1,4 @@
+import type { McpHttpSourceOptions } from './mcp-http-transport.js'
 import type { SkillDefinition, SkillSummary } from '@deepseek-ai/dsh-skill'
 
 export type ApprovalPolicy = 'always' | 'session' | 'automatic'
@@ -95,6 +96,7 @@ export interface SkillFluxConfig {
   readonly mcpTrustedServers?: string[]
   /** Host-assigned MCP server labels whose skills are always refused. */
   readonly mcpBlockedServers?: string[]
+  readonly mcpHttpSources?: McpHttpSourceOptions[]
   readonly routes?: RouteRule[]
 }
 
@@ -146,6 +148,7 @@ export interface ResolvedSkillFluxConfig {
   readonly mcpDiscovery: McpDiscovery
   readonly mcpTrustedServers: readonly string[]
   readonly mcpBlockedServers: readonly string[]
+  readonly mcpHttpSources: readonly McpHttpSourceOptions[]
   readonly routes: readonly RouteRule[]
 }
 

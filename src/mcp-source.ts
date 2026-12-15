@@ -26,7 +26,7 @@ export interface McpTransport {
    * Issue one JSON-RPC request and resolve with its `result`, or reject with
    * an `McpError` carrying the JSON-RPC error code, or any other Error.
    */
-  request(method: string, params?: unknown): Promise<unknown>
+  request(method: string, params?: unknown, signal?: AbortSignal): Promise<unknown>
 }
 
 export class McpError extends Error {
@@ -288,6 +288,7 @@ export class McpSkillsClient {
       const result = await this.transport.request(
         'skills/list',
         cursor === undefined ? {} : { cursor },
+        signal,
       )
       signal?.throwIfAborted()
       const payload = completeResult(result, 'skills/list') as unknown as ListSkillsResult
@@ -313,7 +314,7 @@ export class McpSkillsClient {
   async getSkill(uri: string, signal?: AbortSignal): Promise<McpSkillEntry> {
     signal?.throwIfAborted()
     if (!isSafeUri(uri)) throw new Error(`invalid MCP skill uri "${uri}"`)
-    const result = await this.transport.request('skills/get', { uri })
+    const result = await this.transport.request('skills/get', { uri }, signal)
     signal?.throwIfAborted()
     const payload = completeResult(result, 'skills/get') as unknown as { skill?: unknown }
     const entry = validateMcpSkillEntry(payload.skill)
@@ -330,7 +331,7 @@ export class McpSkillsClient {
   async readResource(uri: string, signal?: AbortSignal): Promise<Buffer> {
     signal?.throwIfAborted()
     if (!isSafeUri(uri)) throw new Error(`invalid MCP resource uri "${uri}"`)
-    const result = await this.transport.request('resources/read', { uri })
+    const result = await this.transport.request('resources/read', { uri }, signal)
     signal?.throwIfAborted()
     const payload = completeResult(result, 'resources/read') as unknown as ReadResourceResult
     if (!Array.isArray(payload.contents) || payload.contents.length === 0) {

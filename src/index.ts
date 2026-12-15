@@ -37,6 +37,7 @@ import {
   assertMcpServerLabel,
   mcpCandidates,
 } from './mcp-source.js'
+import { McpHttpTransport, validateMcpHttpSource } from './mcp-http-transport.js'
 import { SKILLFLUX_PROVIDER, SkillFluxProviderManager } from './provider.js'
 import { RemoteDiscoveryClient } from './remote.js'
 import { RemoteDiscoveryCache } from './remote-cache.js'
@@ -68,6 +69,7 @@ import type {
   SkillUsageRecord,
 } from './types.js'
 
+export { McpHttpTransport, type McpHttpSourceOptions } from './mcp-http-transport.js'
 export type * from './types.js'
 export { normalizeText, routeScore, selectCandidates, tokenize } from './router.js'
 export { estimateCatalogTokens, estimateTextTokens } from './catalog.js'
@@ -202,6 +204,7 @@ const DEFAULTS: ResolvedSkillFluxConfig = {
   mcpDiscovery: 'automatic',
   mcpTrustedServers: [],
   mcpBlockedServers: [],
+  mcpHttpSources: [],
   registryDiscovery: 'off',
   routes: [],
 }
@@ -468,6 +471,7 @@ function resolveConfig(config: SkillFluxConfig): ResolvedSkillFluxConfig {
     mcpDiscovery: config.mcpDiscovery ?? DEFAULTS.mcpDiscovery,
     mcpTrustedServers: mcpServerLabels('mcpTrustedServers', config.mcpTrustedServers ?? DEFAULTS.mcpTrustedServers),
     mcpBlockedServers: mcpServerLabels('mcpBlockedServers', config.mcpBlockedServers ?? DEFAULTS.mcpBlockedServers),
+    mcpHttpSources: config.mcpHttpSources ?? DEFAULTS.mcpHttpSources,
     registryDiscovery: config.registryDiscovery ?? DEFAULTS.registryDiscovery,
     routes: config.routes ?? DEFAULTS.routes,
   }
@@ -478,6 +482,14 @@ function resolveConfig(config: SkillFluxConfig): ResolvedSkillFluxConfig {
   const conflictingOwner = resolved.remoteTrustedOwners.find(owner => blockedOwners.has(owner))
   if (conflictingOwner !== undefined) {
     throw new Error(`dsh-skillflux: GitHub owner "${conflictingOwner}" cannot be both trusted and blocked`)
+  }
+  const httpLabels = new Set<string>()
+  for (const source of resolved.mcpHttpSources) {
+    assertMcpServerLabel(source.label)
+    validateMcpHttpSource(source)
+    const label = source.label.toLocaleLowerCase('en-US')
+    if (httpLabels.has(label)) throw new Error('Duplicate MCP Skills HTTP source label')
+    httpLabels.add(label)
   }
   const blockedServers = new Set(resolved.mcpBlockedServers)
   const conflictingServer = resolved.mcpTrustedServers.find(label => blockedServers.has(label))
@@ -619,6 +631,13 @@ export class SkillFluxService extends Service {
     mcpDiscovery: z.union(['automatic', 'off'] as const).default(DEFAULTS.mcpDiscovery),
     mcpTrustedServers: z.array(z.string()).default([]),
     mcpBlockedServers: z.array(z.string()).default([]),
+    mcpHttpSources: z.array(z.object({
+      label: z.string().required(),
+      url: z.string().required(),
+      bearerTokenEnv: z.string(),
+      allowInsecureHttp: z.boolean(),
+      requestTimeoutMs: z.number(),
+    })).default([]),
     registryDiscovery: z.union(['automatic', 'off'] as const).default(DEFAULTS.registryDiscovery),
     routes: z.array(routeRuleSchema).default([]),
   })
@@ -742,6 +761,12 @@ export class SkillFluxService extends Service {
       load: (agent, candidates, signal) => this.loadProviderBody(agent, candidates, signal),
     }, message => { ctx.logger.warn(message) })
     this.providers.install(ctx.skills)
+    const httpTransports: McpHttpTransport[] = []
+    for (const source of this.config.mcpHttpSources) {
+      const transport = new McpHttpTransport(source)
+      this.registerMcpSource(source.label, new McpSkillsClient(transport))
+      httpTransports.push(transport)
+    }
 
     const skillTool = this.createSkillTool()
     ctx.tools.register(skillTool)
@@ -820,6 +845,7 @@ export class SkillFluxService extends Service {
     ctx.on('session/disposed', session => { this.disposeSession(session) })
     ctx.on('agent/disposed', ({ agent }) => { this.disposeAgent(agent) })
     ctx.effect(() => async () => {
+      await Promise.all(httpTransports.map(transport => transport.close()))
       this.turnStates.cleanupAll()
       await Promise.all(this.usageTasks)
       await this.usage?.flush()
